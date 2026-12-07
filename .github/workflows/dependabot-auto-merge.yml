@@ -58,7 +58,10 @@ jobs:
       - name: Leave this update for a person
         if: ${{ !cancelled() && steps.check.outputs.action != 'arm' && steps.check.outputs.action != 'none' }}
         run: |
-          armed=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')
-          if [ "$armed" = true ]; then
+          # Act only for the live head: an older run must not undo a newer decision.
+          state=$(gh pr view "$PR_URL" --json headRefOid,autoMergeRequest)
+          if [ "$(jq -r .headRefOid <<< "$state")" != "$HEAD_SHA" ]; then
+            echo "Superseded; the run for the current head decides."
+          elif [ "$(jq '.autoMergeRequest != null' <<< "$state")" = true ]; then
             gh pr merge --disable-auto "$PR_URL"
           fi
