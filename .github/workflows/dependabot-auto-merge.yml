@@ -1,11 +1,14 @@
 name: Dependabot auto-merge
 
-on: pull_request
+# pull_request_target runs the default branch's copy of this workflow, so a
+# Dependabot PR that changes it or bumps fetch-metadata cannot run its own
+# version with a write token. Never check out the PR here.
+on: pull_request_target # zizmor: ignore[dangerous-triggers] -- no checkout, no PR input in shell
 
 permissions: {}
 
 concurrency:
-  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: true
 
 jobs:
