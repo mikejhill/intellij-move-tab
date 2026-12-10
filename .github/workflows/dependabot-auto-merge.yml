@@ -1,9 +1,10 @@
 name: Dependabot auto-merge
 
-# pull_request_target runs the default branch's copy of this workflow, so a
-# Dependabot PR that changes it or bumps fetch-metadata cannot run its own
-# version with a write token. Never check out the PR here.
-on: pull_request_target # zizmor: ignore[dangerous-triggers] -- no checkout, no PR input in shell
+# pull_request, not pull_request_target: GitHub blocks pull_request_target by
+# default in public repositories. The job holds a write token, so it runs no
+# third-party action and never checks out the PR: the decision reads only the
+# verified Dependabot commit through the API.
+on: pull_request
 
 permissions: {}
 
@@ -26,13 +27,11 @@ jobs:
       PR_URL: ${{ github.event.pull_request.html_url }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # Repository variable: 'true' once CI is strong enough to catch breaking changes.
+      MERGE_MAJORS: ${{ vars.DEPENDABOT_MERGE_MAJORS }}
     steps:
-      - id: meta
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       - id: check
         name: Decide
-        env:
-          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
         run: |
           commits=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100")
           head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
@@ -41,12 +40,30 @@ jobs:
             echo "action=none" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # fetch-metadata reads only the first commit, so require exactly one
-          # verified Dependabot commit, and judge every updated dependency.
-          single=$(jq 'length == 1 and .[0].author.login == "dependabot[bot]" and .[0].commit.verification.verified == true' <<< "$commits")
-          eligible=$(jq 'length > 0 and all(.[]; .packageEcosystem == "github_actions"
-            or .updateType == "version-update:semver-patch"
-            or .updateType == "version-update:semver-minor")' <<< "${DEPS:-[]}")
+          # Exactly one verified Dependabot commit, and it is the head.
+          single=$(jq --arg sha "$HEAD_SHA" 'length == 1 and .[0].sha == $sha
+            and .[0].author.login == "dependabot[bot]"
+            and .[0].commit.verification.verified == true' <<< "$commits")
+          # Dependabot ends that commit message with the update list as YAML between
+          # "---" and "...". Read the last complete block that starts with
+          # updated-dependencies; print nothing when there is none, which disarms.
+          types=$(jq -r '.[0].commit.message' <<< "$commits" | awk '
+            /^---$/ { on = 1; hdr = 0; n = 0; done = 0; next }
+            !on { next }
+            /^\.\.\.$/ { on = 0; done = hdr && n > 0; next }
+            /^updated-dependencies:$/ { hdr = 1; next }
+            !hdr { next }
+            /^- / { t[++n] = "null" }
+            n && /^[- ] *update-type:/ { v = $0; sub(/^[- ] *update-type: */, "", v); if (v != "") t[n] = v }
+            END { if (done) for (i = 1; i <= n; i++) print t[i] }')
+          # Every dependency must qualify: patch and minor always, majors only where
+          # the repository opts in. A dependency without a semver type (a commit-SHA
+          # bump) keeps the PR for a person.
+          eligible=$(jq -R -s --arg majors "$MERGE_MAJORS" '
+            split("\n") | map(select(. != "")) | length > 0 and all(.[];
+              . == "version-update:semver-patch" or . == "version-update:semver-minor"
+              or (. == "version-update:semver-major" and $majors == "true"))' <<< "$types")
+          echo "single=$single eligible=$eligible"
           if [ "$single" = true ] && [ "$eligible" = true ]; then
             echo "action=arm" >> "$GITHUB_OUTPUT"
           else
